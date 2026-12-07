@@ -1,5 +1,21 @@
 
+import csv
+import sqlite3
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "data" / "orders.csv"
+DB = ROOT / "output" / "retail_analytics.db"
+
+
+def extract(path=SOURCE):
+    """Extract order records from the source CSV."""
+    with open(path, newline="", encoding="utf-8") as file:
+        return list(csv.DictReader(file))
+
+
 def transform(rows):
+    """Validate, clean and transform order records."""
     seen_ids = set()
     valid_statuses = {"completed", "cancelled", "returned"}
     clean = []
@@ -46,3 +62,65 @@ def transform(rows):
             })
 
     return clean, rejected
+
+
+def load(rows, db=DB):
+    """Load transformed records into SQLite."""
+    db = Path(db)
+    db.parent.mkdir(parents=True, exist_ok=True)
+
+    with sqlite3.connect(db) as connection:
+        connection.execute("DROP TABLE IF EXISTS orders")
+
+        connection.execute("""
+            CREATE TABLE orders (
+                order_id TEXT PRIMARY KEY,
+                order_date TEXT,
+                customer_id TEXT,
+                product TEXT,
+                category TEXT,
+                quantity INTEGER,
+                unit_price REAL,
+                revenue REAL,
+                status TEXT
+            )
+        """)
+
+        connection.executemany("""
+            INSERT INTO orders VALUES (
+                :order_id, :order_date, :customer_id,
+                :product, :category, :quantity,
+                :unit_price, :revenue, :status
+            )
+        """, rows)
+
+        connection.commit()
+
+        return connection.execute(
+            "SELECT COUNT(*) FROM orders"
+        ).fetchone()[0]
+
+
+def main():
+    raw = extract()
+    clean, rejected = transform(raw)
+    loaded = load(clean)
+
+    total_revenue = round(
+        sum(row["revenue"] for row in clean
+            if row["status"] == "completed"),
+        2
+    )
+
+    print("\n========== RETAIL ETL PIPELINE ==========")
+    print(f"Extracted rows : {len(raw)}")
+    print(f"Loaded rows    : {loaded}")
+    print(f"Rejected rows  : {len(rejected)}")
+    print(f"Completed sales: INR {total_revenue:,.2f}")
+    print(f"Database       : {DB}")
+    print("ETL status     : SUCCESS")
+    print("=========================================\n")
+
+
+if __name__ == "__main__":
+    main()
